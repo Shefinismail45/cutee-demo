@@ -4,6 +4,31 @@ var KEY='cuteeErpDemo_v1', D=window.DEMO, app=document.getElementById('app');
 var GOOGLE_ROLES=['admin','md','gm','disp','asm','rsm'];
 var HISTORY={SO101:14,SO102:9,TM01:5,DB01:2,DR01:18,AS01:6};
 
+/* ---- link to the invoice + dispatch demos (same website = same browser storage) ---- */
+var LINK={inv:{key:'cuteeInvoice.v1',dir:'../invoice/'},disp:{key:'cuteeDispatch.v1',dir:'../dispatch/'}};
+var STARTERS={};
+function readStore(k){try{return JSON.parse(localStorage.getItem(LINK[k].key));}catch(e){return null;}}
+function writeStore(k,d){localStorage.setItem(LINK[k].key,JSON.stringify(d));}
+// read the app's own demo starter lists (its data.js) without loading it into this page
+function loadStarter(k){
+  if(STARTERS[k]) return Promise.resolve(STARTERS[k]);
+  return fetch(LINK[k].dir+'data.js').then(function(r){return r.text();}).then(function(t){var w={};new Function('window',t)(w);STARTERS[k]=w;return w;});
+}
+function ensureStore(k){
+  var d=readStore(k); if(d) return Promise.resolve(d);
+  return loadStarter(k).then(function(w){
+    var c=function(x){return JSON.parse(JSON.stringify(x));};
+    d=k==='inv'?{v:1,products:c(w.START_PRODUCTS),ss:c(w.START_SS),dists:c(w.START_DISTS),asms:w.START_ASMS.slice(),bills:[],abills:[],role:'company',mastersFrom:'',team:c(w.START_TEAM),sch:{},teamV:1}
+      :{v:1,ss:c(w.START_SS),vehicles:w.START_VEHICLES.slice(),products:c(w.START_PRODUCTS),loads:[],seq:1,lastAutoBackup:''};
+    writeStore(k,d); return d;
+  });
+}
+function ensureBoth(){return Promise.all([ensureStore('inv'),ensureStore('disp')]);}
+function invRoleFor(u){return u.role==='asm'?(u.invAsm||'ASM NORTH'):'company';}
+function ymNow(){var d=new Date();return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2);}
+function isoNow(){var d=new Date();return ymNow()+'-'+('0'+d.getDate()).slice(-2);}
+function rs(n){n=Math.round(n||0);if(n>=1e7)return 'Rs '+(n/1e7).toFixed(2)+' Cr';if(n>=1e5)return 'Rs '+(n/1e5).toFixed(2)+' L';return 'Rs '+n.toLocaleString('en-IN');}
+
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function clone(o){return JSON.parse(JSON.stringify(o));}
 function fresh(){return {people:clone(D.people),access:clone(D.access),codes:{},devices:{},log:[],faDone:false,
@@ -109,6 +134,13 @@ function page(u,mods){
   if(acc(m.id,u.role)==='v') h+='<p class="muted">You can view this module but not enter data.</p>';
   h+='<p style="max-width:720px;line-height:1.5">'+esc(m.does)+'</p><div class="grid" style="max-width:820px">';
   h+='<div class="card"><div class="muted">Who uses it</div><b>'+esc(m.who)+'</b></div><div class="card"><div class="muted">Where</div><b>'+esc(m.dev)+'</b></div></div>';
+  if(m.embed){
+    var who=invRoleFor(u);
+    h='<div class="row" style="justify-content:space-between;margin-bottom:8px"><h2 style="margin:0">'+esc(m.name)+'</h2><span class="muted">'+(m.embed==='inv'?'Opened as: <b>'+esc(who==='company'?'Company':who)+'</b> (from your ERP login)':'Opened as: '+esc(roleName(u.role)))+' &middot; <a target="_blank" rel="noopener" href="'+esc(m.link)+'">open in new tab</a></span></div>';
+    if(acc(m.id,u.role)==='v') h+='<p class="hint" style="margin:0 0 8px">You have view-only access. The app itself does not lock entry yet: that comes with the real login.</p>';
+    if(m.id==='sch') h+='<p class="hint" style="margin:0 0 8px">Schemes and coupons is inside the invoice app: use its "Scheme and coupon" menu.</p>';
+    return h+'<iframe id="appframe" title="'+esc(m.name)+'" style="width:100%;height:calc(100vh - 150px);min-height:560px;border:1px solid #E5DDD8;border-radius:12px;background:#fff" data-src="'+esc(m.link)+'"></iframe>';
+  }
   if(m.link) h+='<p style="margin-top:18px"><a class="btn" style="text-decoration:none;display:inline-block" target="_blank" rel="noopener" href="'+esc(m.link)+'">'+esc(m.linkText)+'</a></p>';
   else h+='<p class="muted" style="margin-top:18px">Not built yet. This page shows where it will sit in the menu and who gets it.</p>';
   return h;
@@ -118,6 +150,7 @@ function homeView(u,mods){
   var t=(D.tasks[u.role]||[]).filter(function(x){return acc(x[1],u.role);});
   if(t.length){h+='<div class="card list" style="margin:14px 0"><b>Waiting for you</b>';
     t.forEach(function(x){var m=D.modules.filter(function(y){return y.id===x[1];})[0];h+='<div><span>'+esc(x[0])+'</span><a href="#" data-p="'+x[1]+'">'+esc(m.name)+'</a></div>';});h+='</div>';}
+  h+=liveNumbers(u);
   if(u.role==='asm'){
     var mine=S.people.filter(function(p){return p.role==='dist' && p.mgr===u.code;});
     h+='<div class="card" style="margin-bottom:14px"><b>Distributor setup codes</b><p class="muted">Give a one-time code when a distributor logs in for the first time, changes phone, or forgets the PIN.</p>';
@@ -129,6 +162,24 @@ function homeView(u,mods){
   h+='</div><p class="muted" style="margin-top:18px">Your past entries (demo count): '+(HISTORY[u.code]||0)+'. They are stored under your FA code '+esc(u.code)+', not under your phone number.</p>';
   return h;
 }
+function liveNumbers(u){
+  var cards=[], inv=readStore('inv'), dp=readStore('disp'), ym=ymNow(), today=isoNow();
+  if(acc('inv',u.role)&&inv){
+    if(invRoleFor(u)==='company'){var b=(inv.bills||[]).filter(function(x){return (x.date||'').slice(0,7)===ym;});
+      cards.push(['S.S. bills this month',b.length,rs(b.reduce(function(a,x){return a+(+x.amount||0);},0))+' (from invoice app)']);
+      var a=(inv.abills||[]).filter(function(x){return (x.date||'').slice(0,7)===ym;}); cards.push(['ASM bills this month',a.length,'from invoice app']);}
+    else {var mine=(inv.abills||[]).filter(function(x){return x.asm===invRoleFor(u)&&(x.date||'').slice(0,7)===ym;});
+      cards.push(['My bills this month',mine.length,rs(mine.reduce(function(a2,x){return a2+(+x.value||0);},0))+' (from invoice app)']);}
+  }
+  if(acc('disp',u.role)&&dp){
+    var t=(dp.loads||[]).filter(function(l){return l.date===today;}), mo=(dp.loads||[]).filter(function(l){return (l.date||'').slice(0,7)===ym;});
+    cards.push(['Loads today',t.length,'from dispatch app']); cards.push(['Loads this month',mo.length,'from dispatch app']);
+  }
+  if(!cards.length) return '';
+  var h='<div class="grid" style="margin:14px 0">';
+  cards.forEach(function(c){h+='<div class="card"><div class="muted">'+esc(c[0])+'</div><div style="font-size:26px;font-weight:700;margin:4px 0">'+esc(c[1])+'</div><div class="muted">'+esc(c[2])+'</div></div>';});
+  return h+'</div>';
+}
 function codeCell(p){
   if(S.codes[p.code]) return '<span>Code: <span class="code">'+S.codes[p.code]+'</span></span>';
   return '<button class="btn small light" data-code="'+esc(p.code)+'">Give new-device code</button>';
@@ -137,7 +188,7 @@ function codeCell(p){
 /* ---------- MASTERS ---------- */
 function mastersView(){
   var h='<h2>Masters</h2><p class="muted">Entered once, used by every module. Fix a name here and it is fixed everywhere.</p><div class="tabs">';
-  [['people','People'],['dist','Distributors'],['ss','S.S.'],['prod','Products'],['veh','Vehicles']].forEach(function(t){h+='<button data-tab="'+t[0]+'" class="'+(V.tab===t[0]?'on':'')+'">'+t[1]+'</button>';});
+  [['people','People'],['ss','S.S. (shared)'],['dist','Distributors (shared)'],['prod','Products'],['veh','Vehicles']].forEach(function(t){h+='<button data-tab="'+t[0]+'" class="'+(V.tab===t[0]?'on':'')+'">'+t[1]+'</button>';});
   h+='</div>';
   if(V.tab==='people'){
     if(V.edit){var p=person(V.edit);
@@ -150,12 +201,44 @@ function mastersView(){
     S.people.forEach(function(p){var m=person(p.mgr);
       h+='<tr><td>'+esc(p.code)+'</td><td>'+esc(p.name)+'</td><td>'+esc(roleName(p.role))+'</td><td>'+esc(p.phone)+'</td><td>'+esc(p.email||'-')+'</td><td>'+esc(m?m.name:'-')+'</td><td>'+esc(p.area)+'</td><td>'+statusBadge(p.status)+'</td><td>'+(HISTORY[p.code]||0)+'</td><td><button class="btn small light" data-edit="'+esc(p.code)+'">Edit</button></td></tr>';});
     h+='</tbody></table></div>';
+  } else if(V.tab==='ss'||V.tab==='dist'||V.tab==='prod'){
+    h+=sharedMasters();
   } else {
     var T={dist:[['Code','Name exactly as on GM bill','Place','Phone (login)','S.S.'],D.distributors],ss:[['Code','Full name','State','Invoice series'],D.ss],
       prod:[['Pack (size name)','Level','Variants'],D.products],veh:[['Vehicle','Type','Next paper expiry'],D.vehicles]}[V.tab];
     h+='<div class="tablebox"><table><thead><tr>'+T[0].map(function(c){return '<th>'+esc(c)+'</th>';}).join('')+'</tr></thead><tbody>';
     T[1].forEach(function(r){h+='<tr>'+r.map(function(c){return '<td>'+esc(c||'-')+'</td>';}).join('')+'</tr>';});
     h+='</tbody></table></div><p class="muted">Read-only in this demo.</p>';
+  }
+  return h;
+}
+function sharedMasters(){
+  var inv=readStore('inv'), dp=readStore('disp');
+  if(!inv||!dp) return '<div class="card"><p>Loading the lists from the invoice and dispatch apps...</p></div>';
+  var h='';
+  if(V.tab==='ss'){
+    h+='<p class="muted">One S.S. list for both apps. A change here goes into the invoice app and the dispatch app.</p>';
+    var ids={}; (inv.ss||[]).concat(dp.ss||[]).forEach(function(x){ids[x.id]=1;});
+    h+='<div class="tablebox"><table><thead><tr><th>ID</th><th>Name (edit and Save)</th><th>In invoice app</th><th>In dispatch app</th><th></th></tr></thead><tbody>';
+    Object.keys(ids).sort(function(a,b){return (+a.slice(1))-(+b.slice(1));}).forEach(function(id){
+      var a=(inv.ss||[]).filter(function(x){return x.id===id;})[0], b=(dp.ss||[]).filter(function(x){return x.id===id;})[0], nm=(a||b).name;
+      var diff=a&&b&&a.name!==b.name;
+      h+='<tr><td>'+esc(id)+'</td><td><input data-ssname="'+esc(id)+'" value="'+esc(nm)+'" style="min-width:240px"></td><td>'+(a?esc(a.name):'<span class="badge r">missing</span>')+'</td><td>'+(b?esc(b.name):'<span class="badge r">missing</span>')+(diff?' <span class="badge o">different</span>':'')+'</td><td><button class="btn small" data-sssave="'+esc(id)+'">Save to both</button></td></tr>';});
+    h+='</tbody></table></div><div class="row" style="margin-top:12px"><input id="newss" placeholder="New S.S. full name" style="max-width:320px"><button class="btn small" id="addss">Add to both apps</button></div>';
+    h+='<p class="hint" style="margin-top:12px">Found while joining them: the demo apps already have different S.S. lists (invoice 5, dispatch 7). In the real ERP there is only one list, so this cannot happen.</p>';
+  } else if(V.tab==='dist'){
+    h+='<p class="muted">Distributors live in the invoice app today (dispatch does not use them). Rename here and the invoice app shows the new name.</p><div class="tablebox"><table><thead><tr><th>ID</th><th>Name</th><th>S.S.</th><th>ASM</th><th></th></tr></thead><tbody>';
+    (inv.dists||[]).forEach(function(d){var ss=(inv.ss||[]).filter(function(x){return x.id===d.ssId;})[0];
+      h+='<tr><td>'+esc(d.id)+'</td><td><input data-dname="'+esc(d.id)+'" value="'+esc(d.name)+'" style="min-width:220px"></td><td>'+esc(ss?ss.name:'-')+'</td><td>'+esc(d.asm||'-')+'</td><td><button class="btn small" data-dsave="'+esc(d.id)+'">Save</button></td></tr>';});
+    h+='</tbody></table></div>';
+  } else {
+    var packs=(inv.products||[]).map(function(p){return p.name;}), groups={};
+    (dp.products||[]).forEach(function(p){(groups[p.group]=groups[p.group]||[]).push(p.name);});
+    h+='<p class="muted">Read-only. The two apps keep products at different levels today.</p><div class="two"><div class="card"><b>Invoice app: '+packs.length+' packs</b><div class="list">';
+    packs.forEach(function(n){h+='<div><span>'+esc(n)+'</span></div>';});
+    h+='</div></div><div class="card"><b>Dispatch app: '+(dp.products||[]).length+' variants in '+Object.keys(groups).length+' groups</b><div class="list">';
+    Object.keys(groups).forEach(function(g){h+='<div><span>'+esc(g)+'</span><span class="muted">'+groups[g].length+' variants</span></div>';});
+    h+='</div></div></div><p class="hint" style="margin-top:12px">For the real ERP: one product master with pack AND variant (pack = what bills and targets use, variant = what dispatch and stock use). Names also differ a little (e.g. GLAZE ON vs GLAZON) and need one spelling.</p>';
   }
   return h;
 }
@@ -238,6 +321,19 @@ function render(){
   on('[data-acc]','change',function(){var k=this.dataset.acc.split('|');S.access[k[0]]=S.access[k[0]]||{};if(this.value)S.access[k[0]][k[1]]=this.value;else delete S.access[k[0]][k[1]];save();log('Role access: '+k[0]+' for '+roleName(k[1])+' = '+(this.value||'none'));});
   on('#ssave','click',function(){S.settings={month:val('#s_month'),slabs:val('#s_slabs'),holidays:val('#s_hol'),timing:val('#s_tim')};save();log('Saved month settings');V.note='Saved.';render();});
   on('#sync','click',function(){var f=D.faPending,old=person(f.left);old.status='closed';var n=clone(f.newPerson);S.people.push(n);S.faDone=true;save();log('FieldAssist sync: closed '+old.name+', opened '+n.name+' on '+n.phone);render();});
+  on('[data-sssave]','click',function(){var id=this.dataset.sssave,nm=app.querySelector('[data-ssname="'+id+'"]').value.trim();if(!nm)return;
+    ['inv','disp'].forEach(function(k){var d=readStore(k);var x=(d.ss||[]).filter(function(y){return y.id===id;})[0];if(x){x.name=nm;writeStore(k,d);}});log('Shared S.S. '+id+' renamed to '+nm+' (invoice + dispatch)');render();});
+  on('#addss','click',function(){var nm=val('#newss');if(!nm)return;var inv=readStore('inv'),dp=readStore('disp');
+    var n=1;(inv.ss||[]).concat(dp.ss||[]).forEach(function(x){n=Math.max(n,(+x.id.slice(1))+1);});var id='S'+n;
+    inv.ss.push({id:id,name:nm,area:'',active:true});dp.ss.push({id:id,name:nm,region:'Kerala',code:'',code2:'',active:true});writeStore('inv',inv);writeStore('disp',dp);log('Added S.S. '+nm+' to both apps');render();});
+  on('[data-dsave]','click',function(){var id=this.dataset.dsave,nm=app.querySelector('[data-dname="'+id+'"]').value.trim();if(!nm)return;var d=readStore('inv');
+    var x=d.dists.filter(function(y){return y.id===id;})[0];x.name=nm;writeStore('inv',d);log('Distributor '+id+' renamed to '+nm);render();});
+  var fr=app.querySelector('#appframe');
+  if(fr){var u=me();ensureBoth().then(function(){var m=D.modules.filter(function(x){return x.id===V.page;})[0];
+    if(m.embed==='inv'){var d=readStore('inv');d.role=invRoleFor(u);writeStore('inv',d);}
+    fr.src=fr.dataset.src;});}
+  if(V.page==='masters'&&['ss','dist','prod'].indexOf(V.tab)>=0&&(!readStore('inv')||!readStore('disp'))) ensureBoth().then(render);
+  if(V.page==='home'&&(!readStore('inv')||!readStore('disp'))) ensureBoth().then(render);
   on('#reset','click',function(){if(!window.confirm('Reset all demo data in this browser?'))return;localStorage.removeItem(KEY);sessionStorage.removeItem('cuteeErpUser');location.reload();});
 }
 render();
