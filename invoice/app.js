@@ -594,7 +594,11 @@
   }
   function repHTML() {
     var v = monthData(ui.ym), mon = MONTHS[+ui.ym.slice(5) - 1].toUpperCase() + '_' + ui.ym.slice(2, 4);
-    return '<div class="top"><h1>Reports<span class="sub">' + ymLong(ui.ym) + '</span></h1></div><div class="body">' +
+    var rt = ui.repTab || 'bills';
+    var head = '<div class="top"><h1>Reports<span class="sub">' + ymLong(ui.ym) + '</span></h1></div><div class="body">';
+    var tabs = '<div class="tabs"><button class="tab' + (rt === 'bills' ? ' on' : '') + '" data-act="repTab" data-arg="bills">Bills report</button><button class="tab' + (rt === 'tgt' ? ' on' : '') + '" data-act="repTab" data-arg="tgt">Target vs achievement</button></div>';
+    if (rt === 'tgt') return head + '<div class="toolbar"><label class="f">Month' + monthYearSelect(ui.ym) + '</label></div>' + tabs + ACH.html(null) + '</div>';
+    return head + tabs +
       '<div class="toolbar"><label class="f">Month' + monthYearSelect(ui.ym) + '</label><span class="grow"></span>' +
       '<button class="btn" data-act="xlsMonth"' + (v.list.length ? '' : ' disabled') + '>Month Excel (SS_Invoice_' + mon + ')</button>' +
       '<button class="btn p" data-act="pdfMonth"' + (v.list.length ? '' : ' disabled') + '>Month report (PDF)</button></div>' +
@@ -657,7 +661,9 @@
       '<div class="toolbar"><label class="f">Month' + monthYearSelect(ui.ym) + '</label></div>' +
       '<div class="tabs"><button class="tab' + (tab === 'mine' ? ' on' : '') + '" data-act="aTab" data-arg="mine">My bills</button>' +
       '<button class="tab' + (tab === 'miss' ? ' on' : '') + '" data-act="aTab" data-arg="miss">No bill yet (' + missing(ui.ym, me).open.length + ')</button>' +
-      '<button class="tab' + (tab === 'co' ? ' on' : '') + '" data-act="aTab" data-arg="co">Company has (' + coCount + ')</button></div>';
+      '<button class="tab' + (tab === 'co' ? ' on' : '') + '" data-act="aTab" data-arg="co">Company has (' + coCount + ')</button>' +
+      '<button class="tab' + (tab === 'ach' ? ' on' : '') + '" data-act="aTab" data-arg="ach">My achievement</button></div>';
+    if (tab === 'ach') return h + ACH.html(me) + roleCard() + '</div>';
     if (tab === 'miss') return h + missingHTML(ui.ym, me) + roleCard() + '</div>';
     if (tab === 'co') return h + coHasHTML(ui.ym, me) + roleCard() + '</div>';
     return h +
@@ -1185,6 +1191,7 @@
     },
     // screens
     cTab: function (t) { ui.cTab = t; render(); },
+    repTab: function (t) { ui.repTab = t; render(); },
     bTab: function (t) { ui.bTab = t; render(); },
     aTab: function (t) { ui.aTab = t; render(); },
     skipOn: function (id) { var side = isASM() ? DB.role : 'C'; DB.skip = DB.skip || {}; DB.skip[skipKey(side, ui.ym, id)] = { at: todayISO() }; save(); render(); toast('Marked: not needed in ' + ymLong(ui.ym)); },
@@ -1207,7 +1214,7 @@
     delAsm: function (i) { var a = DB.asms[+i]; confirmBox('Remove ' + esc(a) + '?', 'Bills this ASM already entered stay.', 'Remove', function () { DB.asms.splice(+i, 1); save(); render(); }); },
     exportMasters: exportMasters,
     backup: function () { downloadText('cutee-invoice-backup-' + todayISO() + '.json', JSON.stringify(DB), 'Backup'); },
-    sample: function () { var n = sampleBills(); render(); toast(n + ' sample bills added for ' + ymLong(thisYM())); },
+    sample: function () { var n = sampleBills(); ACH.sample(thisYM()); render(); toast(n + ' sample bills and sample targets added for ' + ymLong(thisYM())); },
     schSample: function () { SCH.sample(thisYM()); render(); toast('Sample scheme and coupons filled for ' + ymLong(thisYM())); },
     wipe: function () { confirmBox('Delete all bills?', 'All ' + DB.bills.length + ' Company bills and ' + DB.abills.length + ' ASM bills on this device will be deleted. Masters stay.', 'Delete all', function () { DB.bills = []; DB.abills = []; save(); render(); toast('All bills deleted'); }, true); },
     resetMasters: function () { confirmBox('Reset masters to demo?', 'Distributors, S.S., packs and ASMs go back to the demo list. Bills stay but may lose their names.', 'Reset', function () { var f = fresh(); DB.products = f.products; DB.ss = f.ss; DB.dists = f.dists; DB.asms = f.asms; DB.team = f.team; DB.mastersFrom = ''; save(); render(); }, true); },
@@ -1225,7 +1232,7 @@
 
   // live inputs (no full re-render while typing)
   document.addEventListener('input', function (e) {
-    if (SCH.onInput(e.target)) return;
+    if (SCH.onInput(e.target) || ACH.onInput(e.target)) return;
     var el = e.target, k = el.getAttribute('data-in'); if (!k) return;
     var d = ui.draft, ad = ui.adraft, arg = el.getAttribute('data-arg');
     if (k === 'd.inv') { d.inv = el.value; return; }
@@ -1267,7 +1274,7 @@
     if (k === 'mq') { ui.mq = el.value; clearTimeout(A._t); A._t = setTimeout(function () { var pos = el.selectionStart; render(); var n = app.querySelector('[data-in="mq"]'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }, 300); return; }
   });
   document.addEventListener('change', function (e) {
-    if (e.target.getAttribute('data-sv') || SCH.onChange(e.target) || SCH.teamChange(e.target)) return;
+    if (e.target.getAttribute('data-sv') || SCH.onChange(e.target) || SCH.teamChange(e.target) || ACH.onChange(e.target)) return;
     var el = e.target, k = el.getAttribute('data-in'), arg = el.getAttribute('data-arg');
     if (k === 'schQ') return;
     if (k) {
@@ -1404,10 +1411,15 @@
     DB: function () { return DB; }, ui: ui, esc: esc, fmt: fmt, uid: uid, prod: prod, ssById: ssById, isASM: isASM, ymLong: ymLong, monthYearSelect: monthYearSelect, chip: chip,
     render: render, save: save, toast: toast, confirm: confirmBox, saveWorkbook: saveWorkbook, tableSheet: tableSheet
   });
+  var ACH = window.CuteeAchieve({
+    DB: function () { return DB; }, ui: ui, esc: esc, fmt: fmt, rs: rs, kpis: kpis, chip: chip, ssById: ssById, isASM: isASM, ymLong: ymLong, ymOf: ymOf, billsIn: billsIn, fullValue: fullValue, chainOfTse: SCH.chainOfTse,
+    render: render, save: save, toast: toast, confirm: confirmBox, saveWorkbook: saveWorkbook, tableSheet: tableSheet
+  });
+  var aa = ACH.actions(); Object.keys(aa).forEach(function (k) { A[k] = aa[k]; });
   var sa = SCH.actions(), ta = SCH.teamActions(); Object.keys(sa).forEach(function (k) { A[k] = sa[k]; }); Object.keys(ta).forEach(function (k) { A[k] = ta[k]; });
 
   // for tests
-  window.__invoice = { SCH: SCH, DB: function () { return DB; }, buildMonthExcel: buildMonthExcel, buildCmpExcel: buildCmpExcel, readExcel: readExcel, match: match, monthData: monthData, sampleBills: sampleBills, parseAmt: parseAmt, ui: ui, A: A, render: render };
+  window.__invoice = { SCH: SCH, ACH: ACH, DB: function () { return DB; }, buildMonthExcel: buildMonthExcel, buildCmpExcel: buildCmpExcel, readExcel: readExcel, match: match, monthData: monthData, sampleBills: sampleBills, parseAmt: parseAmt, ui: ui, A: A, render: render };
 
   render();
 })();
