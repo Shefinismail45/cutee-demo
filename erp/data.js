@@ -33,7 +33,7 @@ window.DEMO = {
   vehicles: [['1001','Pickup','Pollution: 28 Dec 2026'],['1002','Truck','Insurance: 15 Mar 2027']],
   modules: [
     {id:'home', g:'Start', name:'Home'},
-    {id:'stock', g:'Daily entry', name:'Stock count', dev:'Phone', status:'Mockup done', link:'https://claude.ai/artifact/9uN8JqYPwsMTeBoKoBa89A', linkText:'Open the stock app mockup (needs your Claude login)',
+    {id:'stock', g:'Daily entry', name:'Stock count', dev:'Phone', status:'Test app', link:'../stock/', linkText:'Open the stock app demo (best on a phone)',
       who:'TSE counts, TSM verifies. Distributor counts, ASM verifies. RSM views.', does:'Mid-month and month-end distributor stock: photo, boxes + pieces per pack, verify, then Share PDF.'},
     {id:'inv', g:'Daily entry', name:'P2 invoices', dev:'PC + phone', status:'Connected demo', embed:'inv', link:'../invoice/', linkText:'Open the invoice demo',
       who:'GM enters S.S. bills on PC. ASM cross-checks on phone.', does:'Each S.S. to distributor bill: billed, free and without-bill goods. Company vs ASM match.'},
