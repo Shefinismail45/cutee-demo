@@ -304,3 +304,12 @@ table.t td .small { white-space: nowrap; }
 .detsw input { width: 18px; height: 18px; }
 table.t tr.gtop td { border-top: 2px solid #E8DCD6; }
 table.t.det td { white-space: nowrap; }
+/* variants */
+.vlink { display: inline-block; background: none; border: 0; padding: 2px 0; margin-top: 2px; color: var(--c); font-weight: 700; font-size: 12px; cursor: pointer; text-decoration: underline; }
+.prow .pn .vlink { display: block; }
+.vbox { margin: 0 0 8px 14px; padding: 6px 0 6px 10px; border-left: 3px solid var(--cb, #F3C9BE); }
+.vst { font-size: 12px; color: var(--muted); padding: 2px 0 6px; }
+.vst .vlink { display: inline; margin-left: 4px; }
+.prow.vrow .pn { font-weight: 500; font-size: 12px; }
+input.num.frz { background: #F2F0EE !important; color: #A9A29D !important; border-style: dashed; font-weight: 400 !important; }
+input.num.auto { background: #FFF8E1 !important; color: #7A5B00; font-style: italic; }

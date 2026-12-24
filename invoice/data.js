@@ -3,6 +3,16 @@
 // The app copies these once into its own storage; after that, Masters in the app is the source.
 // excel = the pack heading used in the SS_Invoice Excel file (Products sheet, column B). Order = column order in Invoice Entry.
 
+// Variants per pack (same names as the dispatch app). Entering variants on a bill is optional.
+window.START_VARIANTS = {
+  C50: ['WHITE BLOOM', 'SWARNA CHAMPA', 'LEMON & MINT'],
+  C70: ['SANDAL', 'HALDI MANJAL', 'PAPAYA FRUIT MIX', 'MILKY ALMOND', 'LAVENDER', 'WHITE ZAFFRON', 'SILKY SKIN', 'JASMINE SHOWER', 'OLIVE SONA', 'MINT LIME', 'HERBOW'],
+  C100: ['SANDAL', 'HALDI MANJAL', 'PAPAYA FRUIT MIX', 'WHITE ZAFFRON', 'MILKY ALMOND', 'OLIVE SONA', 'GULFEE OUDH', 'HERBOW', 'LAVENDER BLOOM', 'SILKY SKIN'],
+  CINT: ['WHITE', 'LAVENDER', 'OLIVE SONA', 'SILKY SKIN'],
+  HW200: ['SANDAL (1+1)', 'LAVENDER (1+1)', 'COMBO (1+1)'],
+  FLD50: ['BLUE', 'PINK']
+};
+
 window.START_PRODUCTS = [
   // [id, pack name shown in the app, name in Excel, demo price per case, pieces per case, MRP]
   ['C50', 'CUTEE 50 GM', 'Cutee 50GM', 1100, 288, 10],
@@ -21,7 +31,7 @@ window.START_PRODUCTS = [
   ['GLOWBEE', 'GLOW BEE CAR SHAMPOO', 'Glow Bee', 800, 480, 5],
   ['HW200', 'CUTEE HAND WASH 200 ML', 'Hand Wash 200ML', 900, 24, 98],
   ['FLD50', 'FOMEE LIQUID DETERGENT 50 ML', 'Fomee Liquid Detergent', 1000, 288, 10]
-].map(function (r) { return { id: r[0], name: r[1], excel: r[2], rate: r[3], pcs: r[4], mrp: r[5], active: true }; });
+].map(function (r) { return { id: r[0], name: r[1], excel: r[2], rate: r[3], pcs: r[4], mrp: r[5], active: true, variants: (window.START_VARIANTS[r[0]] || []).slice() }; });
 
 window.START_SS = [
   ['S1', 'SUPER STOCKIST ONE', 'Area 1'],

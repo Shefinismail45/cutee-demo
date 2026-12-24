@@ -20,7 +20,7 @@
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
   function fresh() {
     return { v: 1, products: clone(window.START_PRODUCTS), ss: clone(window.START_SS), dists: clone(window.START_DISTS), asms: window.START_ASMS.slice(),
-      bills: [], abills: [], role: 'company', mastersFrom: '', team: clone(window.START_TEAM), sch: {}, teamV: 1 };
+      bills: [], abills: [], role: 'company', mastersFrom: '', team: clone(window.START_TEAM), sch: {}, teamV: 1, varV: 1 };
   }
   function loadDB() {
     try {
@@ -32,6 +32,8 @@
           if (!d.mastersFrom) window.START_DISTS.forEach(function (s) { d.dists.forEach(function (x) { if (x.id === s.id && x.name === s.name) { x.tse = s.tse; x.asm = s.asm; } }); });
           d.teamV = 1;
         }
+        // 0.1.10: variants per pack (optional entry on bills)
+        if (!d.varV) { d.products.forEach(function (p) { if (!p.variants) p.variants = (window.START_VARIANTS[p.id] || []).slice(); }); d.varV = 1; }
         return d;
       }
     } catch (e) { /* ignore */ }
@@ -261,7 +263,12 @@
       amount: '', diffType: '', rem: '', img: null, imgChanged: false };
     if (b) {
       d.id = b.id; d.date = b.date; d.inv = b.inv; d.ssId = b.ssId; d.distId = b.distId; d.cases = clone(b.box || b.cases); d.loose = clone(b.loose || {}); d.amount = String(b.amount); d.diffType = b.diffType || ''; d.rem = b.rem || '';
-      (b.free || []).forEach(function (f) { d.free[f.pid + '|' + f.type + '|' + (f.ym || ymOf(b.date))] = { box: f.box || 0, pcs: f.pcs || 0 }; if (f.note) d.fNote = f.note; });
+      (b.free || []).forEach(function (f) {
+        var fk = f.pid + '|' + f.type + '|' + (f.ym || ymOf(b.date)); d.free[fk] = { box: f.box || 0, pcs: f.pcs || 0 }; if (f.note) d.fNote = f.note;
+        if (f.vars) { d.V = d.V || {}; var fv = {}; Object.keys(f.vars).forEach(function (v) { fv[v] = { a: +f.vars[v].box || 0, b: +f.vars[v].pcs || 0 }; }); d.V['F:' + fk] = { open: true, mode: 'var', vals: fv, pk: { a: 0, b: 0 } }; }
+      });
+      if (b.vc) { d.V = d.V || {}; Object.keys(b.vc).forEach(function (pid) { var cv = {}; Object.keys(b.vc[pid]).forEach(function (v) { cv[v] = { a: +b.vc[pid][v].c || 0, b: +b.vc[pid][v].l || 0 }; }); d.V['C:' + pid] = { open: true, mode: 'var', vals: cv, pk: { a: 0, b: 0 } }; }); }
+      d._vrem = true;
       if (b.img) IMG.get(b.id).then(function (x) { if (ui.draft && ui.draft.id === b.id && !ui.draft.imgChanged) { ui.draft.img = x || null; if (ui.step === 'amount') render(); } }).catch(function () {});
     }
     return d;
@@ -292,10 +299,68 @@
     Object.keys(d.free).forEach(function (k) {
       var q = d.free[k]; if (!(+q.box) && !(+q.pcs)) return;
       var parts = k.split('|'); if (!prod(parts[0])) return;
-      out.push({ key: k, pid: parts[0], type: parts[1], ym: parts[2] || ymOf(d.date), box: +q.box || 0, pcs: +q.pcs || 0, note: parts[1] === 'Other' ? (d.fNote || '').trim() : '' });
+      var o = { key: k, pid: parts[0], type: parts[1], ym: parts[2] || ymOf(d.date), box: +q.box || 0, pcs: +q.pcs || 0, note: parts[1] === 'Other' ? (d.fNote || '').trim() : '' };
+      var e = d.V && d.V['F:' + k];
+      if (e && e.mode === 'var' && vHas(e)) { o.vars = {}; Object.keys(e.vals).forEach(function (v) { var x = e.vals[v]; if (+x.a || +x.b) o.vars[v] = { box: +x.a || 0, pcs: +x.b || 0 }; }); }
+      out.push(o);
     });
     return out;
   }
+
+  // ------------------------------------------------------------------ variants (optional, Shefin 24 Dec)
+  // Key 'C:<pack id>' = billed cases, 'F:<pack id>|<type>|<month>' = free goods. a = cases (or box), b = loose pcs.
+  // Whatever she typed LAST wins: typing a variant makes the pack total = sum of variants;
+  // typing the pack box keeps her pack total and freezes the variants (kept, not counted). One tap switches back.
+  function vNames(pid) { var p = prod(pid); return p && p.variants ? p.variants : []; }
+  function vEnt(k) { var d = ui.draft; d.V = d.V || {}; return d.V[k] || (d.V[k] = { open: false, mode: 'pack', vals: {}, pk: { a: 0, b: 0 } }); }
+  function vHas(e) { return !!e && Object.keys(e.vals).some(function (v) { return +e.vals[v].a || +e.vals[v].b; }); }
+  function vSum(e) { var a = 0, b = 0; Object.keys(e.vals).forEach(function (v) { a += +e.vals[v].a || 0; b += +e.vals[v].b || 0; }); return { a: Math.round(a * 1e6) / 1e6, b: b }; }
+  function vPid(k) { return k.slice(2).split('|')[0]; }
+  function effGet(k) { var d = ui.draft; if (k[0] === 'C') { var pid = k.slice(2); return { a: +d.cases[pid] || 0, b: +d.loose[pid] || 0 }; } var f = d.free[k.slice(2)] || {}; return { a: +f.box || 0, b: +f.pcs || 0 }; }
+  function effSet(k, a, b) {
+    var d = ui.draft;
+    if (k[0] === 'C') { var pid = k.slice(2); if (a) d.cases[pid] = a; else delete d.cases[pid]; if (b) d.loose[pid] = b; else delete d.loose[pid]; d.diffType = ''; }
+    else { var fk = k.slice(2); if (a || b) d.free[fk] = { box: a, pcs: b }; else delete d.free[fk]; }
+  }
+  function vQty(k, q) { var t = []; if (q.a) t.push(fmtQ(q.a) + (k[0] === 'C' ? ' cs' : ' box')); if (q.b) t.push(fmt(q.b) + ' pcs'); return t.join(' + ') || '0'; }
+  function vStatus(k) {
+    var e = vEnt(k), has = vHas(e);
+    if (e.mode === 'var' && has) return 'Pack total = sum of the variants.' + (e.pk.a || e.pk.b ? ' <button class="vlink" data-act="vUse" data-arg="' + esc(k) + '|~pack">Use the pack total I typed (' + vQty(k, e.pk) + ')</button>' : '');
+    if (has) return '<b>Pack total typed:</b> variants are frozen (kept, not counted). <button class="vlink" data-act="vUse" data-arg="' + esc(k) + '|~var">Use the variants (' + vQty(k, vSum(e)) + ')</button>';
+    return 'Type a variant to split this pack, or leave them empty. <button class="vlink" data-act="vClose" data-arg="' + esc(k) + '">Hide variants</button>';
+  }
+  // the link under the pack name, and the variant rows under the pack
+  function vLink(k, pid) { var n = vNames(pid).length, e = vEnt(k); if (!n || e.open) return ''; return '<button class="vlink" data-act="vOpen" data-arg="' + esc(k) + '">Variants (' + n + ')</button>'; }
+  function vRows(k, pid, withPv) {
+    var e = vEnt(k), names = vNames(pid); if (!e.open || !names.length) return '';
+    var frz = e.mode !== 'var' && vHas(e);
+    return '<div class="vbox"><div class="vst" data-vs="' + esc(k) + '">' + vStatus(k) + '</div>' + names.map(function (v) {
+      var x = e.vals[v] || {};
+      return '<div class="prow vrow"><span class="pn">' + esc(v) + '</span>' +
+        '<input class="num vin' + (+x.a ? ' has' : '') + (frz ? ' frz' : '') + '" type="number" inputmode="' + (k[0] === 'C' ? 'decimal' : 'numeric') + '" min="0" step="' + (k[0] === 'C' ? 'any' : '1') + '" data-in="vin" data-vk="' + esc(k) + '" data-v="' + esc(v) + '" data-f="a" value="' + (+x.a || '') + '" placeholder="0">' +
+        '<input class="num vin' + (+x.b ? ' has' : '') + (frz ? ' frz' : '') + '" type="number" inputmode="numeric" min="0" step="1" data-in="vin" data-vk="' + esc(k) + '" data-v="' + esc(v) + '" data-f="b" value="' + (+x.b || '') + '" placeholder="0">' +
+        (withPv ? '<span class="pv"></span>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
+  function vAuto(k) { var e = ui.draft.V && ui.draft.V[k]; return !!(e && e.mode === 'var' && vHas(e)); }
+  // after typing: update the boxes on screen without a full redraw (the cursor stays where it is)
+  function vRefresh(k) {
+    var pid = vPid(k), q = effGet(k), auto = vAuto(k), sel = k[0] === 'C' ? ['case', 'loose'] : ['fbox', 'fpcs'];
+    sel.forEach(function (n, i) {
+      var el = app.querySelector('[data-in="' + n + '"][data-arg="' + CSS.escape(pid) + '"]'); if (!el) return;
+      var v = i ? q.b : q.a; if (document.activeElement !== el) el.value = v || '';
+      el.classList.toggle('has', !!v); el.classList.toggle('auto', auto);
+    });
+    var e = vEnt(k), frz = e.mode !== 'var' && vHas(e);
+    app.querySelectorAll('[data-vk="' + CSS.escape(k) + '"]').forEach(function (el) { el.classList.toggle('frz', frz); });
+    var stl = app.querySelector('[data-vs="' + CSS.escape(k) + '"]'); if (stl) stl.innerHTML = vStatus(k);
+    if (k[0] === 'C') {
+      var p = prod(pid), e2 = effCases(pid), pv = document.getElementById('pv_' + pid); if (pv) pv.textContent = e2 ? fmt(e2 * p.rate) : '';
+      var ct = document.getElementById('caseTot'); if (ct) ct.innerHTML = caseTotHTML(draftCalc());
+    } else { var fl = document.getElementById('freeList'); if (fl) fl.innerHTML = freeListHTML(); }
+  }
+  // the pack box was typed: pack total wins, variants freeze
+  function vPackTyped(k) { var d = ui.draft, e = d.V && d.V[k]; if (!e || (!e.open && !vHas(e))) return; e.mode = 'pack'; e.pk = effGet(k); vRefresh(k); }
   function headLine() { var d = ui.draft, s = ssById(d.ssId), x = distById(d.distId); return '<div class="muted">' + esc(x ? x.name : '') + ' · ' + esc(s ? s.name : '') + ' · Invoice ' + esc(d.inv) + ' · ' + dLabel(d.date) + '</div>'; }
   function newHTML() {
     var d = ui.draft, title = d.id ? 'Open / correct bill' : 'New bill';
@@ -344,10 +409,11 @@
       '<div class="fhead"><span>Pack</span><span>Cases</span><span>Loose pcs</span><span class="pvh">Value</span></div>' +
       DB.products.filter(function (p) { return p.active || +d.cases[p.id] || +d.loose[p.id]; }).map(function (p) {
         var q = d.cases[p.id] || '', l = d.loose[p.id] || '', e = effCases(p.id);
-        return '<div class="prow"><span class="pn">' + esc(p.name) + '<span class="pp">' + fmt(p.pcs) + ' pcs/case · Rs ' + fmt(p.rate, 2) + '/case</span></span>' +
-          '<input class="num' + (q ? ' has' : '') + '" type="number" inputmode="decimal" min="0" step="any" data-in="case" data-arg="' + p.id + '" value="' + q + '" placeholder="0">' +
-          '<input class="num' + (l ? ' has' : '') + '" type="number" inputmode="numeric" min="0" step="1" data-in="loose" data-arg="' + p.id + '" value="' + l + '" placeholder="0">' +
-          '<span class="pv" id="pv_' + p.id + '">' + (e ? fmt(e * p.rate) : '') + '</span></div>';
+        var vk = 'C:' + p.id, au = vAuto(vk) ? ' auto' : '';
+        return '<div class="prow"><span class="pn">' + esc(p.name) + '<span class="pp">' + fmt(p.pcs) + ' pcs/case · Rs ' + fmt(p.rate, 2) + '/case</span>' + vLink(vk, p.id) + '</span>' +
+          '<input class="num' + (q ? ' has' : '') + au + '" type="number" inputmode="decimal" min="0" step="any" data-in="case" data-arg="' + p.id + '" value="' + q + '" placeholder="0">' +
+          '<input class="num' + (l ? ' has' : '') + au + '" type="number" inputmode="numeric" min="0" step="1" data-in="loose" data-arg="' + p.id + '" value="' + l + '" placeholder="0">' +
+          '<span class="pv" id="pv_' + p.id + '">' + (e ? fmt(e * p.rate) : '') + '</span></div>' + vRows(vk, p.id, true);
       }).join('') + '</div></div>' +
       '<div class="foot"><button class="btn" data-act="toHead">Back</button><span class="grow"></span>' +
       '<span id="caseTot" class="ftot">' + caseTotHTML(t) + '</span>' +
@@ -363,10 +429,10 @@
       '<div class="lbl">3. ' + esc(d.fType) + ' · ' + ymShort(d.fYM) + ': type box or loose pcs</div>' +
       '<div class="fhead"><span>Pack</span><span>Box</span><span>Loose pcs</span></div>' +
       DB.products.filter(function (p) { return p.active; }).map(function (p) {
-        var q = d.free[p.id + '|' + d.fType + '|' + d.fYM] || {};
-        return '<div class="prow"><span class="pn">' + esc(p.name) + '</span>' +
-          '<input class="num' + (+q.box ? ' has' : '') + '" type="number" inputmode="numeric" min="0" step="1" data-in="fbox" data-arg="' + p.id + '" value="' + (+q.box || '') + '" placeholder="0">' +
-          '<input class="num' + (+q.pcs ? ' has' : '') + '" type="number" inputmode="numeric" min="0" step="1" data-in="fpcs" data-arg="' + p.id + '" value="' + (+q.pcs || '') + '" placeholder="0"></div>';
+        var q = d.free[p.id + '|' + d.fType + '|' + d.fYM] || {}, vk = 'F:' + p.id + '|' + d.fType + '|' + d.fYM, au = vAuto(vk) ? ' auto' : '';
+        return '<div class="prow"><span class="pn">' + esc(p.name) + vLink(vk, p.id) + '</span>' +
+          '<input class="num' + (+q.box ? ' has' : '') + au + '" type="number" inputmode="numeric" min="0" step="1" data-in="fbox" data-arg="' + p.id + '" value="' + (+q.box || '') + '" placeholder="0">' +
+          '<input class="num' + (+q.pcs ? ' has' : '') + au + '" type="number" inputmode="numeric" min="0" step="1" data-in="fpcs" data-arg="' + p.id + '" value="' + (+q.pcs || '') + '" placeholder="0"></div>' + vRows(vk, p.id, false);
       }).join('') + '</div>' +
       '<div class="card"><h2>Free goods added</h2><div id="freeList">' + freeListHTML() + '</div></div></div>' +
       (ui.err ? '<div class="err">' + esc(ui.err) + '</div>' : '') + '</div>' +
@@ -383,7 +449,7 @@
     if (!fl.length) return '<div class="empty">No free goods. A bill with no free goods is fine: tap Next.</div>';
     return '<table class="t"><tr><th>Month</th><th>Type</th><th>Pack</th><th class="n">Qty</th><th class="n">Total pcs</th><th></th></tr>' +
       fl.map(function (f) {
-        return '<tr><td>' + ymShort(f.ym) + '</td><td>' + esc(f.type + (f.note ? ' (' + f.note + ')' : '')) + '</td><td>' + esc(prod(f.pid).name) + '</td><td class="n">' + freeQty(f) + '</td><td class="n">' + fmt(freePcs(f)) + '</td>' +
+        return '<tr><td>' + ymShort(f.ym) + '</td><td>' + esc(f.type + (f.note ? ' (' + f.note + ')' : '')) + '</td><td>' + esc(prod(f.pid).name) + (f.vars ? '<div class="small muted">' + Object.keys(f.vars).map(function (v) { return esc(v) + ' ' + freeQty(f.vars[v]); }).join(', ') + '</div>' : '') + '</td><td class="n">' + freeQty(f) + '</td><td class="n">' + fmt(freePcs(f)) + '</td>' +
           '<td class="act"><button class="btn s ghost danger" data-act="fRemove" data-arg="' + esc(f.key) + '" title="Remove">✕</button></td></tr>';
       }).join('') + '<tr class="tot"><td>Total</td><td></td><td></td><td></td><td class="n">' + fmt(sum(fl, freePcs)) + '</td><td></td></tr></table>';
   }
@@ -596,7 +662,8 @@
     var v = monthData(ui.ym), mon = MONTHS[+ui.ym.slice(5) - 1].toUpperCase() + '_' + ui.ym.slice(2, 4);
     var rt = ui.repTab || 'bills';
     var head = '<div class="top"><h1>Reports<span class="sub">' + ymLong(ui.ym) + '</span></h1></div><div class="body">';
-    var tabs = '<div class="tabs"><button class="tab' + (rt === 'bills' ? ' on' : '') + '" data-act="repTab" data-arg="bills">Bills report</button><button class="tab' + (rt === 'tgt' ? ' on' : '') + '" data-act="repTab" data-arg="tgt">Target vs achievement</button></div>';
+    var tabs = '<div class="tabs"><button class="tab' + (rt === 'bills' ? ' on' : '') + '" data-act="repTab" data-arg="bills">Bills report</button><button class="tab' + (rt === 'tgt' ? ' on' : '') + '" data-act="repTab" data-arg="tgt">Target vs achievement</button><button class="tab' + (rt === 'var' ? ' on' : '') + '" data-act="repTab" data-arg="var">Variants</button></div>';
+    if (rt === 'var') return head + '<div class="toolbar"><label class="f">Month' + monthYearSelect(ui.ym) + '</label></div>' + tabs + variantsHTML(ui.ym) + '</div>';
     if (rt === 'tgt') return head + '<div class="toolbar"><label class="f">Month' + monthYearSelect(ui.ym) + '</label></div>' + tabs + ACH.html(null) + '</div>';
     return head + tabs +
       '<div class="toolbar"><label class="f">Month' + monthYearSelect(ui.ym) + '</label><span class="grow"></span>' +
@@ -608,6 +675,19 @@
       '<div class="small muted" style="margin-top:10px">"Show by" only changes this screen. The PDF and Excel hold every view.</div></div></div>';
   }
 
+
+  function variantsHTML(ym) {
+    var vl = variantLines(ym), g = {}, order = [], billsV = {};
+    vl.forEach(function (x) { var k = x.pid + '|' + x.v; if (!g[k]) { g[k] = { pid: x.pid, v: x.v, bc: 0, bp: 0, fp: 0, n: {} }; order.push(k); } var o = g[k]; if (x.free) o.fp += x.pcs; else { o.bc += x.a + x.l / ((prod(x.pid) || {}).pcs || 1); o.bp += x.pcs; } o.n[x.b.id] = 1; billsV[x.b.id] = 1; });
+    var notSplit = 0; billsIn(ym).forEach(function (b) { Object.keys(b.cases).forEach(function (pid) { if (vNames(pid).length && !(b.vc && b.vc[pid])) notSplit += +b.cases[pid] || 0; }); });
+    var rows = order.map(function (k) { return g[k]; }).sort(function (a, b) { var pa = DB.products.indexOf(prod(a.pid)), pb = DB.products.indexOf(prod(b.pid)); return pa - pb || vNames(a.pid).indexOf(a.v) - vNames(b.pid).indexOf(b.v); });
+    var last = null;
+    return '<div class="card"><h2>Variants in ' + ymLong(ym) + '<span class="r">' + Object.keys(billsV).length + ' bills with variants · ' + fmtQ(Math.round(notSplit * 100) / 100) + ' cases of variant packs entered as pack only</span></h2>' +
+      (rows.length ? '<div class="tw"><table class="t"><tr><th>Pack</th><th>Variant</th><th class="n">Billed cases</th><th class="n">Billed pcs</th><th class="n">Free pcs</th><th class="n">Bills</th></tr>' +
+        rows.map(function (r) { var first = r.pid !== last; last = r.pid; return '<tr' + (first ? ' class="gtop"' : '') + '><td>' + (first ? '<b>' + esc((prod(r.pid) || {}).name || r.pid) + '</b>' : '') + '</td><td>' + esc(r.v) + '</td><td class="n">' + fmtQ(Math.round(r.bc * 100) / 100) + '</td><td class="n">' + fmt(r.bp) + '</td><td class="n">' + (r.fp ? fmt(r.fp) : '<span class="muted">0</span>') + '</td><td class="n">' + Object.keys(r.n).length + '</td></tr>'; }).join('') +
+        '</table></div>' : '<div class="empty">No variants entered in ' + ymLong(ym) + '. Variants are optional: tap "Variants" under a pack when entering a bill.</div>') +
+      '<div class="small muted" style="margin-top:10px">The month Excel has a Variants sheet with every line (bill, distributor, S.S.).</div></div>';
+  }
 
   // ------------------------------------------------------------------ who has not given yet
   // side = 'C' (Company list) or the ASM's name. A "not needed this month" tick is kept per side, month and distributor.
@@ -721,12 +801,13 @@
             '<td data-l="On tiles"><input type="checkbox" data-ch="sActive" data-arg="' + s.id + '"' + (s.active ? ' checked' : '') + '></td></tr>';
         }).join('') + '</table></div><div style="margin-top:12px"><button class="btn" data-act="addSS">+ Add S.S.</button></div></div>';
     } else if (ui.mTab === 'prod') {
-      h += '<div class="card"><h2>Packs and prices<span class="r">Price per case with GST (distributor price). A price change applies to new bills only.</span></h2><div class="tw"><table class="t mtable"><tr><th>Pack</th><th>Name in Excel</th><th class="n">Price per case (Rs)</th><th class="n">Pcs per case</th><th class="n">MRP</th><th>In use</th></tr>' +
+      h += '<div class="card"><h2>Packs and prices<span class="r">Price per case with GST (distributor price). A price change applies to new bills only.</span></h2><div class="tw"><table class="t mtable"><tr><th>Pack</th><th>Name in Excel</th><th class="n">Price per case (Rs)</th><th class="n">Pcs per case</th><th class="n">MRP</th><th>Variants (comma between)</th><th>In use</th></tr>' +
         DB.products.map(function (p, i) {
           return '<tr><td><input type="text" style="width:240px" data-ch="pName" data-arg="' + p.id + '" value="' + esc(p.name) + '"></td><td class="muted small hide-m">' + esc(p.excel) + (i >= MAX_PACK_COLS ? ' <b>(not in Excel: only 18 columns)</b>' : '') + '</td>' +
             '<td class="n" data-l="Price per case"><input class="num" style="width:100px" type="number" min="0" step="0.01" data-ch="pRate" data-arg="' + p.id + '" value="' + p.rate + '"></td>' +
             '<td class="n" data-l="Pcs per case"><input class="num" type="number" min="1" data-ch="pPcs" data-arg="' + p.id + '" value="' + p.pcs + '"></td>' +
             '<td class="n" data-l="MRP"><input class="num" type="number" min="0" step="0.01" data-ch="pMrp" data-arg="' + p.id + '" value="' + (p.mrp || '') + '"></td>' +
+            '<td data-l="Variants"><input type="text" style="width:260px" data-ch="pVar" data-arg="' + p.id + '" value="' + esc((p.variants || []).join(', ')) + '" placeholder="none"></td>' +
             '<td data-l="In use"><input type="checkbox" data-ch="pActive" data-arg="' + p.id + '"' + (p.active ? ' checked' : '') + '></td></tr>';
         }).join('') + '</table></div>' +
         (DB.products.length < MAX_PACK_COLS ? '<div class="toolbar" style="margin-top:14px"><label class="f">New pack<input type="text" id="npName" placeholder="e.g. CUTEE 125 GM"></label><label class="f">Price per case<input class="num" style="width:100px" type="number" step="0.01" id="npRate"></label><label class="f">Pcs per case<input class="num" type="number" id="npPcs"></label><button class="btn p" data-act="addProd">Add pack</button></div>' : '') +
@@ -865,6 +946,15 @@
   }
   // Month Excel: same layout as SS_Invoice_<MON>_<YY>.xlsx, so Check_GM_File.bat / Send_to_Master read it as before.
   // Plain values only (no formulas). Invoice Entry: header row 5, pack columns E:V, Total Cases W, Bill Amount X, Check Y, Remarks Z.
+  // every variant line of the month: billed (cases + loose) and free (box + pcs)
+  function variantLines(ym) {
+    var out = [];
+    billsIn(ym).forEach(function (b) {
+      Object.keys(b.vc || {}).forEach(function (pid) { var p = prod(pid) || {}; Object.keys(b.vc[pid]).forEach(function (v) { var x = b.vc[pid][v]; out.push({ b: b, pid: pid, v: v, kind: 'Billed', a: +x.c || 0, l: +x.l || 0, pcs: Math.round((+x.c || 0) * (p.pcs || 0) + (+x.l || 0)) }); }); });
+      (b.free || []).forEach(function (f) { if (!f.vars) return; var p = prod(f.pid) || {}; Object.keys(f.vars).forEach(function (v) { var x = f.vars[v]; out.push({ b: b, pid: f.pid, v: v, kind: f.type + ' ' + ymShort(f.ym || ymOf(b.date)), free: true, a: +x.box || 0, l: +x.pcs || 0, pcs: (+x.box || 0) * (p.pcs || 0) + (+x.pcs || 0) }); }); });
+    });
+    return out;
+  }
   function buildMonthExcel(ym) {
     var list = billsIn(ym), wb = XLSX.utils.book_new(), packs = packCols();
     var mon = MONTHS[+ym.slice(5) - 1].toUpperCase() + '_' + ym.slice(2, 4);
@@ -923,7 +1013,14 @@
       v.gaps.map(function (b) { return [xdate(b.date), b.inv, distName(b), ssName(b), billCalc(b), b.amount, billGap(b), gapLabel(b), b.rem || null]; }),
       v.gaps.length ? ['Total', null, null, null, sum(v.gaps, billCalc), sum(v.gaps, function (b) { return b.amount; }), sum(v.gaps, billGap), null, null] : null,
       [11, 16, 30, 24, 16, 16, 15, 18, 30], 4), 'Bill Differences');
-    ['Free Goods', 'Bill Differences'].forEach(function (n) { XS.fmt(wb.Sheets[n], 4, 4 + 9999, 0, 0, 'dd-mmm-yy'); });
+    // Variants (only bills where the Company entered variants; the pack totals above already include them)
+    var vl = variantLines(ym);
+    XLSX.utils.book_append_sheet(wb, tableSheet('Variants on S.S. bills - ' + ymLong(ym), 'Only where variants were entered. Billed = cases + loose pcs; free = box + loose pcs. Invoice Entry pack totals already include these.',
+      ['Date', 'Invoice No.', 'Distributor', 'S.S.', 'Pack', 'Variant', 'Billed / free', 'Cases or box', 'Loose pcs', 'Total pcs'],
+      vl.map(function (x) { return [xdate(x.b.date), x.b.inv, distName(x.b), ssName(x.b), (prod(x.pid) || {}).name || x.pid, x.v, x.kind, x.a || null, x.l || null, x.pcs]; }),
+      vl.length ? ['Total', null, null, null, null, null, null, null, null, sum(vl, function (x) { return x.pcs; })] : null,
+      [11, 16, 30, 24, 26, 20, 20, 12, 10, 10], 7), 'Variants');
+    ['Free Goods', 'Bill Differences', 'Variants'].forEach(function (n) { XS.fmt(wb.Sheets[n], 4, 4 + 9999, 0, 0, 'dd-mmm-yy'); });
     return { wb: wb, name: 'SS_Invoice_' + mon + '_App.xlsx' };
   }
   // Distributors / S.S. List / Products sheets, laid out like the Excel file (header row 4, data from row 5)
@@ -1129,7 +1226,14 @@
       if (!d.inv.trim()) { ui.err = 'Type the invoice number.'; render(); return; }
       if (!d.ssId) { ui.err = 'Tap the S.S.'; render(); return; }
       if (!d.distId) { ui.err = 'Tap the distributor.'; render(); return; }
-      var go = function () { ui.step = 'cases'; ui.err = ''; render(); };
+      var go = function () {
+        if (!d._vrem) {   // open the packs this distributor's last bill had variants for
+          d._vrem = true;
+          var lb = sortBills(DB.bills.filter(function (b) { return b.distId === d.distId && b.vc; })).slice(-1)[0];
+          if (lb) Object.keys(lb.vc).forEach(function (pid) { if (vNames(pid).length) vEnt('C:' + pid).open = true; });
+        }
+        ui.step = 'cases'; ui.err = ''; render();
+      };
       if (ui.step !== 'head') { go(); return; }
       var dup = DB.bills.filter(function (b) { return b.id !== d.id && b.ssId === d.ssId && nrm(b.inv) === nrm(d.inv); })[0];
       if (dup) confirmBox('Invoice no. already entered?', 'Invoice <b>' + esc(dup.inv) + '</b> of ' + esc(ssName(dup)) + ' is already saved (' + esc(distName(dup)) + ', ' + dLabel(dup.date) + ', ' + rs(dup.amount) + '). Continue only if this is a different bill.', 'Continue', go);
@@ -1144,6 +1248,13 @@
       ui.step = 'amount'; ui.err = ''; render();
     },
     fType: function (t) { ui.draft.fType = t; render(); },
+    vOpen: function (k) { vEnt(k).open = true; render(); var f = app.querySelector('[data-vk="' + CSS.escape(k) + '"]'); if (f) f.focus(); },
+    vClose: function (k) { var e = vEnt(k); if (!vHas(e)) { e.open = false; e.mode = 'pack'; } render(); },
+    vUse: function (arg) {
+      var i = arg.lastIndexOf('|~'), k = arg.slice(0, i), m = arg.slice(i + 2), e = vEnt(k);
+      if (m === 'pack') { e.mode = 'pack'; effSet(k, e.pk.a, e.pk.b); } else { e.pk = effGet(k); e.mode = 'var'; var sm = vSum(e); effSet(k, sm.a, sm.b); }
+      render();
+    },
     fRemove: function (k) { delete ui.draft.free[k]; render(); },
     diffType: function (t) { ui.draft.diffType = t; var box = document.getElementById('diffBox'); if (box) box.innerHTML = diffBoxHTML(); var sb = document.getElementById('saveBtn'); if (sb) sb.disabled = !canSave(); },
     recheck: function () { ui.draft.diffType = ''; ui.step = 'cases'; ui.err = ''; render(); toast('Check the cases against the bill, then come back.'); },
@@ -1157,9 +1268,14 @@
         cases[k] = q; rates[k] = old && old.rates && old.rates[k] != null ? old.rates[k] : prod(k).rate;
         if (+d.cases[k]) box[k] = +d.cases[k]; if (+d.loose[k]) loose[k] = +d.loose[k];
       });
-      var b = { id: d.id || uid('B'), date: d.date, inv: d.inv.trim(), ssId: d.ssId, distId: d.distId, cases: cases, rates: rates, amount: amt, diffType: '', free: draftFree().map(function (f) { var o = { pid: f.pid, type: f.type, ym: f.ym, box: f.box, pcs: f.pcs }; if (f.note) o.note = f.note; return o; }),
+      var b = { id: d.id || uid('B'), date: d.date, inv: d.inv.trim(), ssId: d.ssId, distId: d.distId, cases: cases, rates: rates, amount: amt, diffType: '', free: draftFree().map(function (f) { var o = { pid: f.pid, type: f.type, ym: f.ym, box: f.box, pcs: f.pcs }; if (f.note) o.note = f.note; if (f.vars) o.vars = f.vars; return o; }),
         rem: d.rem.trim(), img: old ? !!old.img : false, created: old ? old.created : Date.now(), updated: Date.now() };
       if (Object.keys(loose).length) { b.box = box; b.loose = loose; }
+      Object.keys(d.V || {}).forEach(function (vk) {
+        var e = d.V[vk]; if (vk[0] !== 'C' || e.mode !== 'var' || !vHas(e) || !cases[vk.slice(2)]) return;
+        var o = {}; Object.keys(e.vals).forEach(function (v) { var x = e.vals[v]; if (+x.a || +x.b) o[v] = { c: +x.a || 0, l: +x.b || 0 }; });
+        b.vc = b.vc || {}; b.vc[vk.slice(2)] = o;
+      });
       if (hasGap(b)) b.diffType = d.diffType;
       var doSave = function () {
         if (d.imgChanged) { b.img = !!d.img; (d.img ? IMG.put(b.id, d.img) : IMG.del(b.id)).catch(function () { toast('Could not keep the photo on this device'); }); }
@@ -1239,12 +1355,20 @@
     if (k === 'd.rem') { d.rem = el.value; return; }
     if (k === 'd.fNote') { d.fNote = el.value; document.getElementById('freeList').innerHTML = freeListHTML(); return; }
     if (k === 'dq' || k === 'aq') { ui.dq = el.value; var dt = document.getElementById('distTiles'), x = d && k === 'dq' ? d : ad; if (dt) dt.innerHTML = distTilesHTML(x.ssId, x.distId, ui.dq, k === 'dq' ? 'pickDist' : 'aPickDist'); return; }
+    if (k === 'vin') {
+      var vk = el.getAttribute('data-vk'), ve = vEnt(vk), vn = el.getAttribute('data-v'), vf = el.getAttribute('data-f');
+      var vv = vf === 'a' && vk[0] === 'C' ? Math.max(0, +el.value || 0) : Math.max(0, Math.floor(+el.value || 0));
+      ve.vals[vn] = ve.vals[vn] || {}; ve.vals[vn][vf] = vv; el.classList.toggle('has', !!vv);
+      if (ve.mode !== 'var') { ve.pk = effGet(vk); ve.mode = 'var'; }
+      var vs = vSum(ve); effSet(vk, vs.a, vs.b); vRefresh(vk);
+      return;
+    }
     if (k === 'case') {
       var q = Math.max(0, +el.value || 0); if (q) d.cases[arg] = q; else delete d.cases[arg];
       el.classList.toggle('has', !!q);
       var p = prod(arg), e2 = effCases(arg), pv = document.getElementById('pv_' + arg); if (pv) pv.textContent = e2 ? fmt(e2 * p.rate) : '';
       var ct = document.getElementById('caseTot'); if (ct) ct.innerHTML = caseTotHTML(draftCalc());
-      d.diffType = '';
+      d.diffType = ''; el.classList.remove('auto'); vPackTyped('C:' + arg);
       return;
     }
     if (k === 'loose') {
@@ -1252,14 +1376,15 @@
       el.classList.toggle('has', !!lq);
       var lp = prod(arg), e3 = effCases(arg), lpv = document.getElementById('pv_' + arg); if (lpv) lpv.textContent = e3 ? fmt(e3 * lp.rate) : '';
       var lct = document.getElementById('caseTot'); if (lct) lct.innerHTML = caseTotHTML(draftCalc());
-      d.diffType = '';
+      d.diffType = ''; el.classList.remove('auto'); vPackTyped('C:' + arg);
       return;
     }
     if (k === 'fbox' || k === 'fpcs') {
       var key = arg + '|' + d.fType + '|' + d.fYM, cur = d.free[key] || { box: 0, pcs: 0 };
       cur[k === 'fbox' ? 'box' : 'pcs'] = Math.max(0, Math.floor(+el.value || 0));
-      d.free[key] = cur; el.classList.toggle('has', !!(+el.value));
+      d.free[key] = cur; el.classList.toggle('has', !!(+el.value)); el.classList.remove('auto');
       document.getElementById('freeList').innerHTML = freeListHTML();
+      vPackTyped('F:' + key);
       return;
     }
     if (k === 'd.amount') {
@@ -1303,6 +1428,7 @@
       if (c === 'pRate' && +v >= 0) p.rate = +v;
       if (c === 'pPcs' && +v > 0) p.pcs = +v;
       if (c === 'pMrp') p.mrp = +v || null;
+      if (c === 'pVar') p.variants = v.split(',').map(function (x) { return x.trim().toUpperCase(); }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
       if (c === 'pActive') p.active = el.checked;
       save(); toast('Saved');
       return;

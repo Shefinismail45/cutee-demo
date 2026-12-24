@@ -1,1 +1,1 @@
-window.APP_VERSION = 'web demo (129ff15)';
+window.APP_VERSION = 'web demo (ff0306d)';
